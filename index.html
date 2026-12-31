@@ -209,6 +209,11 @@ footer{max-width:1120px;margin:0 auto;padding:0 14px 20px;color:var(--mut);font-
   <div class="panel" id="anPanel" data-fold="an">
     <div class="ph"><h2>Analyse des coups</h2><span class="hx"><button type="button" class="mini" id="tgAnBadge" aria-pressed="true" aria-label="Pictogrammes sur le plateau" title="Pictogrammes de qualité sur le plateau"><i></i></button><button class="fb" type="button" aria-expanded="true" aria-label="Replier le bloc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></span></div>
     <div class="pb">
+    <div id="anGame" hidden>
+      <div id="adv" title="Clique sur la courbe pour aller à ce coup"></div>
+      <p id="advT"></p>
+      <div id="anSum"></div>
+    </div>
     <div class="seg" id="anSeg"><button type="button" data-t="last">Mon dernier coup</button><button type="button" data-t="now">Coups à jouer</button></div>
     <div id="anBody"></div>
     </div>
@@ -337,6 +342,19 @@ footer{max-width:1120px;margin:0 auto;padding:0 14px 20px;color:var(--mut);font-
   .ast .z{color:var(--mut);opacity:.45;font-weight:500}
   .astp{margin:-4px 0 10px;color:var(--mut);font-size:12px}
   .angap{margin:0;text-align:center;color:var(--mut);line-height:1}
+  /* bilan de la partie : courbe d'avantage et précision */
+  #adv{position:relative;height:92px;border-radius:10px;overflow:hidden;background:var(--line);cursor:pointer;touch-action:pan-y;-webkit-user-select:none;user-select:none}
+  #adv svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #adv i{position:absolute;pointer-events:none}
+  #adv .mid{left:0;right:0;top:50%;height:1px;background:rgba(127,140,132,.75)}
+  #adv .cur,#adv .hov{top:0;bottom:0;width:2px;margin-left:-1px;background:var(--rp)}#adv .hov{background:var(--xp)}
+  #adv .pt{width:9px;height:9px;margin:-4.5px 0 0 -4.5px;border-radius:50%;box-shadow:0 0 0 1.5px rgba(20,30,25,.65)}
+  #advT{margin:6px 0 8px;font-size:14px;line-height:22px;height:22px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#advT b{color:var(--ink)}#advT .qb{margin-right:3px}
+  .prec{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 8px}
+  .prec div{display:flex;align-items:center;justify-content:space-between;gap:8px;border-radius:10px;padding:6px 12px;border:1px solid var(--line)}
+  .prec .w{background:#f1efe8;color:#1b211d}.prec .b{background:#33322f;color:#f4f2ec}
+  .prec span{font-size:13px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.prec small{display:block;opacity:.72;font-size:12px}
+  .prec b{font-size:20px;font-variant-numeric:lining-nums tabular-nums}
   /* pictogrammes de qualité */
   .qb{display:inline-grid;place-items:center;min-width:17px;height:17px;padding:0 3px;border-radius:9px;margin-left:4px;font:800 11px/1 "Alegreya Sans",sans-serif;font-style:normal;color:#fff;vertical-align:1px;letter-spacing:-.5px}
   .q-book{background:#a07a4a}.q-best{background:#2f86d8}.q-good{background:#6f8a7c}
@@ -1308,7 +1326,7 @@ function anStats() {                              // nombre de coups par pictogr
   const mk = mainK(), cnt = { 0: {}, 8: {} }; let todo = 0;
   for (let k = 0; k < G.moves.length; k++) {
     const side = (((startSide() >> 3) + k) % 2) * 8, q = qClass(mk[k], G.moves[k]);
-    if (q) cnt[side][q] = (cnt[side][q] || 0) + 1; else todo++;
+    if (q) cnt[side][q] = (cnt[side][q] || 0) + 1; if (!AN.has(mk[k])) todo++;
   }
   const order = duo() || (G.imp && !G.imp.me) ? [0, 8] : [G.color, G.color ^ 8];
   const name = plName;
@@ -1317,6 +1335,59 @@ function anStats() {                              // nombre de coups par pictogr
   h += `</div>`;
   h += `<p class="astp">${todo ? `Analyse de la partie : ${G.moves.length - todo}/${G.moves.length} coups` : `Partie analysée : ${G.moves.length} coup${G.moves.length > 1 ? "s" : ""}`}</p>`;
   return G.moves.length ? h : "";
+}
+/* ----- bilan de la partie : courbe d'avantage et précision -----
+   Précision : méthode publiée par Lichess (perte de chances de gain par coup, puis moyenne pondérée et moyenne harmonique). */
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function gameEvals() {                            // une entrée par coup : évaluation côté Blancs après le coup, précision du coup
+  const mk = mainK(), out = [];
+  for (let k = 0; k < G.moves.length; k++) {
+    const a = AN.get(mk[k]), e = a && a.lines.find(x => x[0] === G.moves[k]);
+    if (!e) { out.push(null); continue; }
+    const w = sc => 100 * winP(clamp(cpOf(sc), -1000, 1000)), loss = w(a.lines[0][1]) - w(e[1]), white = sc => a.side ? -sc : sc;
+    out.push({ side: a.side, san: e[2], ev: fmtEv(e[1], a.side), w: 100 * winP(white(e[1])), w0: 100 * winP(white(a.lines[0][1])),
+      acc: loss <= 0 ? 100 : clamp(103.1668 * Math.exp(-0.043544 * loss) - 2.1669, 0, 100), q: qClass(mk[k], G.moves[k]) });
+  }
+  return out;
+}
+function precision(E) {                           // { 0: Blancs, 8: Noirs }, une fois toute la partie analysée
+  const n = E.length, W = [E[0].w0].concat(E.map(e => e.w)), size = clamp(Math.floor(n / 10), 2, 8), res = {};
+  const vol = E.map((_, i) => { const st = clamp(i - size + 2, 0, Math.max(0, n + 1 - size)), x = W.slice(st, st + size), m = x.reduce((a, b) => a + b, 0) / x.length;
+    return clamp(Math.sqrt(x.reduce((a, b) => a + (b - m) ** 2, 0) / x.length), .5, 12); });
+  for (const c of [0, 8]) {
+    let sw = 0, sa = 0, sh = 0, k = 0;
+    E.forEach((e, i) => { if (e.side === c) { sw += vol[i]; sa += e.acc * vol[i]; sh += 1 / Math.max(1, e.acc); k++; } });
+    if (k) res[c] = (sa / sw + k / sh) / 2;
+  }
+  return res;
+}
+let advE = [], advHov = null;
+function advText() {                              // ligne sous la courbe : coup survolé, sinon coup affiché
+  const n = advE.length, k = advHov !== null ? advHov : vCur(), e = advE[k - 1];
+  const h = !k ? "Position de départ" : !e ? `<b>${moveNo(k - 1)}</b> analyse en cours…` : `<b>${moveNo(k - 1)} ${fr(e.san)}</b>${qBadge(e.q)}${e.q ? " " + QUAL[e.q].t : ""} · ${e.ev}`;
+  if ($("advT").innerHTML !== h) $("advT").innerHTML = h;
+  const H = $("adv").querySelector(".hov"); if (H) { H.hidden = advHov === null; H.style.left = 100 * (advHov || 0) / n + "%"; }
+}
+function renderGame() {
+  const n = G.moves.length; $("anGame").hidden = !aw || !n; if (!aw || !n) { advE = []; return; }
+  const E = advE = gameEvals(), full = E.every(Boolean), P = E.map(e => e ? e.w : null); P.unshift(E[0] ? E[0].w0 : null);
+  if (advHov !== null && advHov > n) advHov = null;
+  let sv = "", i = 0;                             // zones contiguës déjà analysées : Blancs en bas, Noirs en haut
+  while (i <= n) {
+    if (P[i] === null) { i++; continue; }
+    let j = i; while (j < n && P[j + 1] !== null) j++;
+    if (j > i) sv += `<path fill="#3d3b38" d="M${i} 0H${j}V100H${i}Z"></path><path fill="#f1efe8" d="M${i} 100${P.slice(i, j + 1).map((v, d) => `L${i + d} ${(100 - v).toFixed(1)}`).join("")}L${j} 100Z"></path>`;
+    i = j + 1;
+  }
+  let h = `<svg viewBox="0 0 ${n} 100" preserveAspectRatio="none" role="img" aria-label="Courbe d'avantage : plus la zone claire est haute, plus les Blancs sont mieux">${sv}</svg><i class="mid"></i>`;
+  E.forEach((e, k) => { if (e && /inacc|mist|blund/.test(e.q)) h += `<i class="pt q-${e.q}" style="left:${(100 * (k + 1) / n).toFixed(2)}%;top:${clamp(100 - e.w, 6, 94).toFixed(1)}%"></i>`; });
+  h += `<i class="cur" style="left:${(100 * vCur() / n).toFixed(2)}%"></i><i class="hov" hidden></i>`;
+  if (adv.dataset.h !== h) { adv.dataset.h = h; adv.innerHTML = h; }
+  const pr = full ? precision(E) : {}, name = c => duo() && !G.imp ? campName(c) : plName(c);
+  const tile = c => `<div class="${c ? "b" : "w"}"><span>${esc(name(c))}<small>Précision</small></span><b>${pr[c] === undefined ? "…" : pr[c].toFixed(1).replace(".", ",")}</b></div>`;
+  const t = `<div class="prec">${tile(0)}${tile(8)}</div>` + anStats();
+  if ($("anSum").innerHTML !== t) $("anSum").innerHTML = t;
+  advText();
 }
 let anLastH = 0;                                  // dernière hauteur de la liste « Mon dernier coup »
 function renderAnalyse() {
@@ -1328,7 +1399,8 @@ function renderAnalyse() {
   // liste fantôme de même hauteur que la vraie, pour que le bloc ne change pas de taille pendant l'analyse
   const wait = (n, min) => `<p class="ans anwait">Analyse en cours…</p><div class="anl" aria-hidden="true"${min ? ` style="min-height: ${min}px;"` : ""}>` + '<div class="ang"></div>'.repeat(n) + `</div>`;
   const list = (a, tab, mark) => `<div class="anl">` + anRows(a, tab, mark) + `</div>`;
-  let h = aw ? anStats() : "";
+  renderGame();
+  let h = "";
   if (!aw) h = `<p class="anmsg">L'analyse n'est pas disponible sur cet appareil.</p>`;
   else if (prefs.anTab === "last") {
     const k = myLastPly(dm);
@@ -1349,7 +1421,7 @@ function renderAnalyse() {
       h += a ? `<p class="ans">${a.lines.length} coups possibles · profondeur ${a.depth} · survole un coup pour le voir</p>` + list(a, "now", null) : wait(Math.min(8, live), 0);
     }
   }
-  h += `<p class="annote">Évaluation côté Blancs, par le moteur intégré (≈ 2000 Elo) : à prendre comme une indication.</p>`;
+  h += `<p class="annote">Évaluation côté Blancs, par le moteur intégré (≈ 2000 Elo) : à prendre comme une indication. Précision calculée selon la méthode de Lichess, donc différente de celle de chess.com.</p>`;
   if (body.innerHTML !== h) body.innerHTML = h;
   if (prefs.anTab === "last" && body.querySelector(".anr")) anLastH = body.querySelector(".anl").offsetHeight;
   for (const r of body.querySelectorAll(".anr")) r.classList.toggle("on", !!anShown() && anShown().u === r.dataset.u && anShown().tab === r.dataset.tab);
@@ -2291,6 +2363,10 @@ $("impFile").addEventListener("change", e => {
 $("impList").addEventListener("click", e => { const b = e.target.closest("[data-g]"); if (b && !b.disabled) loadImported(impGames[+b.dataset.g]); });
 $("tgAnBadge").addEventListener("click", e => { e.stopPropagation(); setPref("anBadge", !prefs.anBadge); render(); });
 $("anSeg").addEventListener("click", e => { const b = e.target.closest("[data-t]"); if (!b) return; anReset(); prefs.anTab = b.dataset.t; savePrefs(); render(); });
+const adv = $("adv"), advK = e => { const b = adv.getBoundingClientRect(); return clamp(Math.round((e.clientX - b.left) / b.width * advE.length), 0, advE.length); };
+adv.addEventListener("pointermove", e => { if (e.pointerType !== "mouse") return; const k = advK(e); if (k !== advHov) { advHov = k; advText(); } });
+adv.addEventListener("pointerleave", () => { if (advHov !== null) { advHov = null; advText(); } });
+adv.addEventListener("click", e => { advHov = null; anReset(); setView(advK(e)); });
 const anBodyEl = $("anBody");
 anBodyEl.addEventListener("pointerover", e => { if (e.pointerType !== "mouse") return; const r = e.target.closest(".anr"); if (!r) return; const x = { u: r.dataset.u, tab: r.dataset.tab }; if (anHover && anHover.u === x.u && anHover.tab === x.tab) return; anHover = x; anShow(x); });
 anBodyEl.addEventListener("pointerleave", e => { if (e.pointerType !== "mouse" || !anHover) return; anHover = null; anShow(anPin); });
