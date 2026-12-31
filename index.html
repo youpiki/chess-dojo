@@ -1227,12 +1227,41 @@ function cancelEngine() { pending = null; reqId++; thinking = false; hintBusy = 
 
 /* ----- analyse des coups (second moteur dédié, pour ne jamais retarder le bot) ----- */
 const AN = new Map();                             // clé de position -> { lines:[[uci, score, san]], depth, side }
+/* analyses gardées sur l'appareil (IndexedDB) : une position déjà calculée n'est jamais recalculée après un rechargement */
+const AN_MAX = 15000, anAsked = new Set();        // au-delà, les positions les plus anciennes sont effacées
+let anLoading = false;
+const anDb = new Promise(res => {
+  try {
+    const q = indexedDB.open("chess-dojo-analyses", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("pos", { keyPath: "k" }).createIndex("t", "t");
+    q.onsuccess = () => { const db = q.result; db.onversionchange = () => db.close(); res(db); anPrune(db); };
+    q.onerror = q.onblocked = () => res(null);
+    setTimeout(() => res(null), 3000);            // stockage bloqué ou absent : l'analyse marche quand même, sans mémoire
+  } catch (e) { res(null); }
+});
+function anPrune(db) {
+  try {
+    const st = db.transaction("pos", "readwrite").objectStore("pos"), c = st.count();
+    c.onsuccess = () => { let n = c.result - AN_MAX; if (n <= 0) return; st.index("t").openCursor().onsuccess = e => { const k = e.target.result; if (k && n-- > 0) { k.delete(); k.continue(); } }; };
+  } catch (e) {}
+}
+function anSave(key, a) { anDb.then(db => { if (db) try { db.transaction("pos", "readwrite").objectStore("pos").put({ k: key, a, t: Date.now() }); } catch (e) {} }); }
+function anLoad(keys) {                           // recharge d'un coup les positions déjà connues
+  return anDb.then(db => new Promise(res => {
+    if (!db) return res();
+    try {
+      const tx = db.transaction("pos"), st = tx.objectStore("pos");
+      for (const key of keys) st.get(key).onsuccess = e => { const v = e.target.result; if (v && v.a && Array.isArray(v.a.lines) && v.a.lines.length && !AN.has(key)) AN.set(key, v.a); };
+      tx.oncomplete = tx.onerror = tx.onabort = () => res();
+    } catch (e) { res(); }
+  }));
+}
 let aw = null, anBusy = null, anHover = null, anPin = null;
 function startAW() {
   try {
     aw = new Worker(URL.createObjectURL(new Blob([$("eng").textContent], { type: "text/javascript" })));
     aw.onmessage = e => {                       // mise à jour légère : liste des coups, pictogrammes, bloc d'analyse
-      const d = e.data; anBusy = null; if (d.an) AN.set(d.key, { lines: d.lines, depth: d.depth, side: d.side });
+      const d = e.data; anBusy = null; if (d.an) { const a = { lines: d.lines, depth: d.depth, side: d.side }; AN.set(d.key, a); if (a.lines.length) anSave(d.key, a); }
       withView(renderMoves); drawBadges(); renderAnalyse(); anPump();
     };
     aw.onerror = () => { aw = null; anBusy = null; };
@@ -1264,7 +1293,14 @@ function anTargets() {
 }
 function anPump() {
   if (!aw || anBusy || thinking || exThinking()) return;      // le bot passe d'abord
-  const t = anTargets()[0]; if (!t) return;
+  if (anLoading) return;
+  const T = anTargets(), t = T[0]; if (!t) return;
+  const ask = T.map(x => x.key).filter(k => !anAsked.has(k));
+  if (ask.length) {                               // d'abord la mémoire de l'appareil, puis le moteur pour ce qui manque
+    ask.forEach(k => anAsked.add(k)); anLoading = true;
+    anLoad(ask).then(() => { anLoading = false; if (ask.some(k => AN.has(k))) { withView(renderMoves); drawBadges(); renderAnalyse(); } anPump(); });
+    return;
+  }
   anBusy = t.key;
   aw.postMessage({ cmd: "analyse", id: 0, key: t.key, fen: G.start, moves: t.moves.slice(), opts: { time: 1500 } });
 }
