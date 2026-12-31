@@ -19,6 +19,7 @@
 :root[data-board=tournoi]{--lt:#eeeed2;--dk:#769656;--fr1:#40573a;--fr2:#1f2d1b;--cok:#e6eccf}
 :root[data-board=graphite]{--lt:#e7e7e3;--dk:#9a9a95;--fr1:#4b4b48;--fr2:#262624;--cok:#ececea}
 :root[data-board=ardoise]{--lt:#dee3e6;--dk:#8ca2ad;--fr1:#566673;--fr2:#2a333b;--cok:#e3e9ec}
+html{scrollbar-gutter:stable}   /* place de la barre de défilement toujours réservée : la page ne se décale pas */
 *{box-sizing:border-box;min-width:0}
 body{margin:0;min-height:100svh;background:radial-gradient(120% 70% at 50% 0%,#1f382b 0,var(--bg) 62%) fixed,var(--bg);color:var(--ink);font:17px/1.45 "Alegreya Sans",system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
 button{font:inherit;color:inherit;cursor:pointer;-webkit-user-select:none;user-select:none}
@@ -318,7 +319,10 @@ footer{max-width:1120px;margin:0 auto;padding:0 14px 20px;color:var(--mut);font-
   #anBody .anh{margin:4px 0 2px;font-size:16px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   #anBody .ql{color:var(--mut);font-size:14px}
   #anBody .ans{margin:0 0 8px;color:var(--mut);font-size:13px}
-  #anBody .anmsg,#anBody .anwait{color:var(--mut);font-size:15px;margin:6px 0}
+  #anBody .anmsg{color:var(--mut);font-size:15px;margin:6px 0}
+  #anBody .ans{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ang{height:36px;border-radius:8px;display:flex;align-items:center;padding:0 8px}.ang:nth-child(odd){background:rgba(255,255,255,.03)}
+  .ang::before{content:"";width:38%;height:9px;margin-left:28px;border-radius:5px;background:var(--line);animation:anp 1.2s ease-in-out infinite}
   #anBody .anwait{animation:anp 1.2s ease-in-out infinite}@keyframes anp{50%{opacity:.45}}
   #anBody .annote{color:var(--mut);font-size:12px;margin:10px 0 0;line-height:1.35}
   .anr{display:grid;grid-template-columns:22px 1fr auto 62px;align-items:center;gap:6px;width:100%;min-height:36px;border:0;border-radius:8px;background:none;padding:0 8px;text-align:left;font-size:16px}
@@ -337,8 +341,8 @@ footer{max-width:1120px;margin:0 auto;padding:0 14px 20px;color:var(--mut);font-
   .qb{display:inline-grid;place-items:center;min-width:17px;height:17px;padding:0 3px;border-radius:9px;margin-left:4px;font:800 11px/1 "Alegreya Sans",sans-serif;font-style:normal;color:#fff;vertical-align:1px;letter-spacing:-.5px}
   .q-book{background:#a07a4a}.q-best{background:#2f86d8}.q-good{background:#6f8a7c}
   .q-inacc{background:#e9c53e;color:#2a2200}.q-mist{background:#ec8a2c;color:#2a1500}.q-blund{background:#b3261e}
-  .qb svg{width:11px;height:11px;display:block}.qb.onb svg{width:70%;height:70%}
-  .qb.onb{position:absolute;transform:translate(-100%,-100%);margin:0;--qs:clamp(17px,calc(var(--sq)*.36),28px);min-width:var(--qs);height:var(--qs);border-radius:calc(var(--qs)/2);font-size:calc(var(--qs)*.55);z-index:6;box-shadow:0 1px 3px rgba(0,0,0,.45);pointer-events:none}
+  .qb svg{width:11px;height:11px;display:block}.qb.onb svg{width:calc(var(--qs)*.7);height:calc(var(--qs)*.7)}
+  .qb.onb{position:absolute;transform:translate(-100%,-100%);margin:0;--qs:clamp(17px,calc(var(--sq)*.36),28px);width:var(--qs);min-width:0;padding:0;height:var(--qs);border-radius:50%;font-size:calc(var(--qs)*.55);z-index:6;box-shadow:0 1px 3px rgba(0,0,0,.45);pointer-events:none}
   .frame.preview{box-shadow:0 0 0 3px #bfc7c2,0 22px 44px -12px rgba(0,0,0,.6)}
   .frame.preview::after{content:"Aperçu de ton dernier coup";position:absolute;left:50%;top:0;transform:translate(-50%,-50%);font:700 13px/1 "Alegreya Sans",sans-serif;padding:5px 12px;border-radius:99px;z-index:20;pointer-events:none;background:#bfc7c2;color:#16201b;white-space:nowrap}#status.explore{color:var(--xp)}
   :root{--rp:#f0962e;--xp:#4f9dff}
@@ -1311,15 +1315,19 @@ function anStats() {                              // nombre de coups par pictogr
   let h = `<div class="ast"><span></span>${QORD.map(x => qBadge(x)).join("")}`;
   for (const c of order) h += `<span class="an">${esc(name(c))}</span>` + QORD.map(x => `<span class="${cnt[c][x] ? "" : "z"}">${cnt[c][x] || 0}</span>`).join("");
   h += `</div>`;
-  if (todo) h += `<p class="astp">Analyse de la partie : ${G.moves.length - todo}/${G.moves.length} coups</p>`;
+  h += `<p class="astp">${todo ? `Analyse de la partie : ${G.moves.length - todo}/${G.moves.length} coups` : `Partie analysée : ${G.moves.length} coup${G.moves.length > 1 ? "s" : ""}`}</p>`;
   return G.moves.length ? h : "";
 }
+let anLastH = 0;                                  // dernière hauteur de la liste « Mon dernier coup »
 function renderAnalyse() {
   const P = $("anPanel"); if (!P) return;
   $("tgAnBadge").setAttribute("aria-pressed", prefs.anBadge);
   if (prefs.fold.an) return;
   for (const b of $("anSeg").children) b.setAttribute("aria-pressed", b.dataset.t === prefs.anTab);
-  const dm = dispMoves(), dk = withView(() => GK), body = $("anBody"), wait = `<p class="anwait">Analyse en cours…</p>`;
+  const dm = dispMoves(), dk = withView(() => GK), body = $("anBody");
+  // liste fantôme de même hauteur que la vraie, pour que le bloc ne change pas de taille pendant l'analyse
+  const wait = (n, min) => `<p class="ans anwait">Analyse en cours…</p><div class="anl" aria-hidden="true"${min ? ` style="min-height: ${min}px;"` : ""}>` + '<div class="ang"></div>'.repeat(n) + `</div>`;
+  const list = (a, tab, mark) => `<div class="anl">` + anRows(a, tab, mark) + `</div>`;
   let h = aw ? anStats() : "";
   if (!aw) h = `<p class="anmsg">L'analyse n'est pas disponible sur cet appareil.</p>`;
   else if (prefs.anTab === "last") {
@@ -1330,7 +1338,7 @@ function renderAnalyse() {
       const sanU = a ? (a.lines.find(e => e[0] === u) || [])[2] : null;
       const mi = a ? a.lines.findIndex(e => e[0] === u) : -1;
       h += `<p class="anh">${duo() ? "Dernier coup" : "Ton dernier coup"} : <b>${moveNo(k)} ${fr(sanU || u)}</b>${qBadge(q)}${q ? ` <span class="ql">${QUAL[q].t}</span>` : ""}</p>`;
-      h += a ? `<p class="ans">${mi >= 0 ? `${mi + 1}<sup>${mi ? "e" : "er"}</sup> sur ${a.lines.length} coups possibles` : ""} · profondeur ${a.depth}</p>` + anRows(a, "last", u) : wait;
+      h += a ? `<p class="ans">${mi >= 0 ? `${mi + 1}<sup>${mi ? "e" : "er"}</sup> sur ${a.lines.length} coups possibles` : ""} · profondeur ${a.depth}</p>` + list(a, "last", u) : wait(8, anLastH);
     }
   } else {
     const live = withView(() => legalNow.length), side = withView(() => pos.side);
@@ -1338,11 +1346,12 @@ function renderAnalyse() {
     else {
       const a = AN.get(dk[dm.length]);
       h += `<p class="anh">Aux ${campName(side)} de jouer</p>`;
-      h += a ? `<p class="ans">${a.lines.length} coups possibles · profondeur ${a.depth} · survole un coup pour le voir</p>` + anRows(a, "now", null) : wait;
+      h += a ? `<p class="ans">${a.lines.length} coups possibles · profondeur ${a.depth} · survole un coup pour le voir</p>` + list(a, "now", null) : wait(Math.min(8, live), 0);
     }
   }
   h += `<p class="annote">Évaluation côté Blancs, par le moteur intégré (≈ 2000 Elo) : à prendre comme une indication.</p>`;
   if (body.innerHTML !== h) body.innerHTML = h;
+  if (prefs.anTab === "last" && body.querySelector(".anr")) anLastH = body.querySelector(".anl").offsetHeight;
   for (const r of body.querySelectorAll(".anr")) r.classList.toggle("on", !!anShown() && anShown().u === r.dataset.u && anShown().tab === r.dataset.tab);
 }
 const anShown = () => anHover || anPin;
