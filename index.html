@@ -382,7 +382,7 @@ footer{max-width:1120px;margin:0 auto;padding:0 14px 20px;color:var(--mut);font-
   </style>
 </aside>
 </main>
-<footer>Pièces issues de Lichess : Classique (cburnett) de Colin M. L. Burnett (GPL), California de Jerry S., Maestro et Staunty de sadsnake1 (CC BY-NC-SA 4.0), Chessnut d'Alexis Luengas (Apache 2.0). Icônes épée et bouclier : MingCute (Apache 2.0). Ouvertures : base Lichess (CC0). Les parties viennent de l'API publique de chess.com ; cette appli n'est pas affiliée à Chess.com.</footer>
+<footer>Pièces issues de Lichess : Classique (cburnett) de Colin M. L. Burnett (GPL), California de Jerry S., Maestro et Staunty de sadsnake1 (CC BY-NC-SA 4.0), Chessnut d'Alexis Luengas (Apache 2.0). Icônes épée et bouclier : MingCute (Apache 2.0). Ouvertures : base Lichess (CC0). Analyse : <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener" style="color:inherit">Stockfish.js 19</a> (<a href="stockfish/Copying.txt" target="_blank" rel="noopener" style="color:inherit">GPL v3</a>). Les parties viennent de l'API publique de chess.com ; cette appli n'est pas affiliée à Chess.com.</footer>
 <style>
 .modal{position:fixed;inset:0;z-index:100;background:rgba(5,12,8,.62);display:none;place-items:center;padding:14px;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 .modal.on{display:grid;animation:fade .18s ease-out}
@@ -1232,8 +1232,8 @@ const AN_MAX = 15000, anAsked = new Set();        // au-delà, les positions les
 let anLoading = false;
 const anDb = new Promise(res => {
   try {
-    const q = indexedDB.open("chess-dojo-analyses", 1);
-    q.onupgradeneeded = () => q.result.createObjectStore("pos", { keyPath: "k" }).createIndex("t", "t");
+    const q = indexedDB.open("chess-dojo-analyses", 2);   // 2 : analyses de Stockfish (celles de l'ancien moteur sont effacées)
+    q.onupgradeneeded = () => { if (q.result.objectStoreNames.contains("pos")) q.result.deleteObjectStore("pos"); q.result.createObjectStore("pos", { keyPath: "k" }).createIndex("t", "t"); };
     q.onsuccess = () => { const db = q.result; db.onversionchange = () => db.close(); res(db); anPrune(db); };
     q.onerror = q.onblocked = () => res(null);
     setTimeout(() => res(null), 3000);            // stockage bloqué ou absent : l'analyse marche quand même, sans mémoire
@@ -1256,16 +1256,70 @@ function anLoad(keys) {                           // recharge d'un coup les posi
     } catch (e) { res(); }
   }));
 }
-let aw = null, anBusy = null, anHover = null, anPin = null;
-function startAW() {
+/* Stockfish (GPL v3, dossier stockfish/) dans des workers séparés ; moteur intégré en secours s'il ne se charge pas.
+   Une ligne = [coup, score vu du camp au trait, notation, 1 si l'évaluation n'est qu'approchée (coup hors des meilleurs)] */
+const SF_URL = "stockfish/stockfish-19-lite-single.js", SF_DEPTH = 12, SF_TOP = 8;
+const SF_MAX = Math.min(/iPhone|iPad|Android/.test(navigator.userAgent) ? 2 : 3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+const sfPool = [], anBusy = new Set();
+let aw = null, anOk = true, anHover = null, anPin = null;
+function sfScore(t, v) { return t === "cp" ? +v : +v > 0 ? MATE - 2 * v + 1 : -(MATE + 2 * v); }
+function sfStart() {
+  const w = { busy: true, ready: false, cb: null, w: new Worker(SF_URL) };
+  w.w.onmessage = e => { if (w.cb) for (const l of String(e.data).split("\n")) w.cb && w.cb(l.trim()); };
+  w.say = (cmd, end, each) => new Promise(res => { w.cb = l => { if (each) each(l); if (l.startsWith(end)) { w.cb = null; res(l); } }; w.w.postMessage(cmd); });
+  w.go = async (mpv, args) => {                   // renvoie la dernière évaluation de chaque ligne demandée
+    w.w.postMessage("setoption name MultiPV value " + mpv);
+    const L = []; let dep = 0;
+    await w.say("go " + args, "bestmove", l => {
+      const m = l.match(/^info depth (\d+) .*?multipv (\d+) score (cp|mate) (-?\d+) (?!lowerbound|upperbound).*? pv (\S+)/);
+      if (m) { L[m[2] - 1] = [m[5], sfScore(m[3], m[4])]; if (m[2] === "1") dep = +m[1]; }
+    });
+    return { L: L.filter(Boolean), dep };
+  };
+  sfPool.push(w);
+  const fail = () => { if (w.dead) return; w.dead = true; w.w.terminate(); sfPool.splice(sfPool.indexOf(w), 1); if (w.key) anBusy.delete(w.key); if (!sfPool.length) startLocal(); anPump(); };
+  w.w.onerror = fail; w.fail = fail;
+  const tm = setTimeout(() => { if (!w.ready) fail(); }, 45000);
+  w.say("uci", "uciok").then(() => w.say("isready", "readyok")).then(() => { clearTimeout(tm); w.ready = true; w.busy = false; anPump(); });
+}
+async function sfJob(w, t) {
+  w.busy = true; w.key = t.key; anBusy.add(t.key);
+  const wd = setTimeout(w.fail, 30000);           // un moteur bloqué est remplacé
+  const p = new Pos(G.start); for (const u of t.moves) p.make(p.fromUci(u));
+  const legal = p.legal(), old = AN.get(t.key), lim = "depth " + SF_DEPTH + " movetime 4000";
+  w.w.postMessage("position fen " + G.start + (t.moves.length ? " moves " + t.moves.join(" ") : ""));
+  let lines = old ? old.lines.map(e => e.slice()) : [], depth = old ? old.depth : 0;
+  if (!old) {
+    const all = legal.length > SF_TOP ? (await w.go(legal.length, "depth 6 movetime 1500")).L : [];   // classement approché de tous les coups
+    const top = await w.go(Math.min(SF_TOP, legal.length), lim); depth = top.dep;
+    const seen = new Set(); lines = [];
+    for (const e of top.L) if (!seen.has(e[0])) { seen.add(e[0]); lines.push([e[0], e[1], "", 0]); }
+    lines.sort((a, b) => b[1] - a[1]);
+    const floor = lines.length ? lines[lines.length - 1][1] : 0;
+    for (const e of all) if (!seen.has(e[0])) { seen.add(e[0]); lines.push([e[0], Math.min(e[1], floor), "", 1]); }
+  }
+  const pl = t.u && lines.find(e => e[0] === t.u);
+  if (pl && pl[3]) {                              // coup joué hors des meilleurs : évalué à part, à pleine profondeur
+    const x = (await w.go(1, lim + " searchmoves " + t.u)).L[0];
+    if (x) { pl[1] = Math.min(x[1], lines[0][1]); pl[3] = 0; for (const e of lines) if (e[3] && e !== pl) e[1] = Math.min(e[1], lines[Math.min(SF_TOP, lines.length) - 1][1]); lines.sort((a, b) => b[1] - a[1]); }
+    else pl[3] = 0;
+  }
+  clearTimeout(wd); if (w.dead) return;
+  const by = {}; for (const m of legal) by[uci(m)] = m;
+  lines = lines.filter(e => by[e[0]]); for (const e of lines) if (!e[2]) e[2] = p.san(by[e[0]], legal);
+  w.busy = false; w.key = null; anBusy.delete(t.key);
+  if (lines.length) { const a = { lines, depth, side: p.side }; AN.set(t.key, a); anSave(t.key, a); }
+  anDone();
+}
+function anDone() { withView(renderMoves); drawBadges(); renderAnalyse(); anPump(); }   // mise à jour légère : coups, pictogrammes, bloc d'analyse
+function startAW() { try { sfStart(); } catch (e) { startLocal(); } }
+function startLocal() {
+  if (aw) return;
   try {
     aw = new Worker(URL.createObjectURL(new Blob([$("eng").textContent], { type: "text/javascript" })));
-    aw.onmessage = e => {                       // mise à jour légère : liste des coups, pictogrammes, bloc d'analyse
-      const d = e.data; anBusy = null; if (d.an) { const a = { lines: d.lines, depth: d.depth, side: d.side }; AN.set(d.key, a); if (a.lines.length) anSave(d.key, a); }
-      withView(renderMoves); drawBadges(); renderAnalyse(); anPump();
-    };
-    aw.onerror = () => { aw = null; anBusy = null; };
-  } catch (e) { aw = null; }
+    aw.onmessage = e => { const d = e.data; anBusy.clear(); if (d.an) AN.set(d.key, { lines: d.lines, depth: d.depth, side: d.side }); anDone(); };
+    aw.onerror = () => { aw = null; anOk = false; anBusy.clear(); render(); };
+  } catch (e) { aw = null; anOk = false; }
 }
 // coups de la ligne affichée (partie, replay ou exploration)
 const dispMoves = () => viewPly === null ? G.moves : G.moves.slice(0, viewPly).concat(EX ? EX.moves.slice(0, EX.cur) : []);
@@ -1278,31 +1332,35 @@ function myLastPly(dm) {                          // indice du dernier coup jou�
 }
 function anTargets() {
   const T = [], seen = new Set();
-  const add = (key, moves) => { if (key && !seen.has(key) && !AN.has(key)) { seen.add(key); T.push({ key, moves }); } };
+  const add = (key, moves, u) => {                // u : coup joué dans cette position, à évaluer précisément
+    if (!key || seen.has(key)) return;
+    const a = AN.get(key), e = a && u && a.lines.find(x => x[0] === u); if (a && !(e && e[3])) return;
+    seen.add(key); T.push({ key, moves, u });
+  };
   const dm = dispMoves(), dk = withView(() => GK);
   const now = () => { if (withView(() => legalNow.length)) add(dk[dm.length], dm); };
-  const last = () => { const k = myLastPly(dm); if (k >= 0) add(dk[k], dm.slice(0, k)); };
+  const last = () => { const k = myLastPly(dm); if (k >= 0) add(dk[k], dm.slice(0, k), dm[k]); };
   if (!prefs.fold.an) { if (prefs.anTab === "now") { now(); last(); } else { last(); now(); } }
-  if (!prefs.fold.an) { const mk = mainK(); for (let k = G.moves.length - 1; k >= 0; k--) add(mk[k], G.moves.slice(0, k)); }   // statistiques
-  if (prefs.anBadge) for (const k of [dm.length - 1, dm.length - 2]) if (k >= 0) add(dk[k], dm.slice(0, k));
+  if (!prefs.fold.an) { const mk = mainK(); for (let k = G.moves.length - 1; k >= 0; k--) add(mk[k], G.moves.slice(0, k), G.moves[k]); }   // statistiques
+  if (prefs.anBadge) for (const k of [dm.length - 1, dm.length - 2]) if (k >= 0) add(dk[k], dm.slice(0, k), dm[k]);
   if (!prefs.fold.moves) {
-    if (EX && VIEW) VIEW.exKeys.forEach((key, j) => add(key, G.moves.slice(0, viewPly).concat(EX.moves.slice(0, j))));
-    const mk = mainK(); for (let k = G.moves.length - 1; k >= 0; k--) add(mk[k], G.moves.slice(0, k));
+    if (EX && VIEW) VIEW.exKeys.forEach((key, j) => add(key, G.moves.slice(0, viewPly).concat(EX.moves.slice(0, j)), EX.moves[j]));
+    const mk = mainK(); for (let k = G.moves.length - 1; k >= 0; k--) add(mk[k], G.moves.slice(0, k), G.moves[k]);
   }
   return T;
 }
 function anPump() {
-  if (!aw || anBusy || thinking || exThinking()) return;      // le bot passe d'abord
-  if (anLoading) return;
-  const T = anTargets(), t = T[0]; if (!t) return;
+  if (!anOk || anLoading || thinking || exThinking()) return;      // le bot passe d'abord
+  const T = anTargets().filter(t => !anBusy.has(t.key)); if (!T.length) return;
   const ask = T.map(x => x.key).filter(k => !anAsked.has(k));
   if (ask.length) {                               // d'abord la mémoire de l'appareil, puis le moteur pour ce qui manque
     ask.forEach(k => anAsked.add(k)); anLoading = true;
     anLoad(ask).then(() => { anLoading = false; if (ask.some(k => AN.has(k))) { withView(renderMoves); drawBadges(); renderAnalyse(); } anPump(); });
     return;
   }
-  anBusy = t.key;
-  aw.postMessage({ cmd: "analyse", id: 0, key: t.key, fen: G.start, moves: t.moves.slice(), opts: { time: 1500 } });
+  if (aw) { if (!anBusy.size) { anBusy.add(T[0].key); aw.postMessage({ cmd: "analyse", id: 0, key: T[0].key, fen: G.start, moves: T[0].moves.slice(), opts: { time: 1500 } }); } return; }
+  for (const w of sfPool.filter(w => w.ready && !w.busy)) { const t = T.shift(); if (!t) return; sfJob(w, t).catch(w.fail); }
+  if (T.length > 3 && sfPool.length < SF_MAX && sfPool.every(w => w.ready)) sfStart();   // longue partie : moteurs supplémentaires
 }
 // qualité d'un coup : perte de chances de gain par rapport au meilleur coup (même échelle que Lichess / chess.com)
 const QUAL = {
@@ -1322,7 +1380,7 @@ function qFrom(a, u) {
 function qClass(key, u) {
   if (!key || !u) return null;
   if (BOOKDB && BOOKDB[key] && BOOKDB[key].some(x => x[0] === u)) return "book";
-  const a = AN.get(key); return a ? qFrom(a, u) : null;
+  const a = AN.get(key), e = a && a.lines.find(x => x[0] === u); return e && !e[3] ? qFrom(a, u) : null;
 }
 const qBadge = (q, cls) => q ? `<i class="qb q-${q}${cls ? " " + cls : ""}" title="${QUAL[q].t}">${QUAL[q].s}</i>` : "";
 function drawBadges() {                           // pictogramme en bas à droite de la case d'arrivée du dernier coup de chaque camp
@@ -1362,7 +1420,7 @@ function anStats() {                              // nombre de coups par pictogr
   const mk = mainK(), cnt = { 0: {}, 8: {} }; let todo = 0;
   for (let k = 0; k < G.moves.length; k++) {
     const side = (((startSide() >> 3) + k) % 2) * 8, q = qClass(mk[k], G.moves[k]);
-    if (q) cnt[side][q] = (cnt[side][q] || 0) + 1; if (!AN.has(mk[k])) todo++;
+    if (q) cnt[side][q] = (cnt[side][q] || 0) + 1; const a = AN.get(mk[k]), e = a && a.lines.find(x => x[0] === G.moves[k]); if (!a || (e && e[3])) todo++;
   }
   const order = duo() || (G.imp && !G.imp.me) ? [0, 8] : [G.color, G.color ^ 8];
   const name = plName;
@@ -1379,7 +1437,7 @@ function gameEvals() {                            // une entrée par coup : éva
   const mk = mainK(), out = [];
   for (let k = 0; k < G.moves.length; k++) {
     const a = AN.get(mk[k]), e = a && a.lines.find(x => x[0] === G.moves[k]);
-    if (!e) { out.push(null); continue; }
+    if (!e || e[3]) { out.push(null); continue; }
     const w = sc => 100 * winP(clamp(cpOf(sc), -1000, 1000)), loss = w(a.lines[0][1]) - w(e[1]), white = sc => a.side ? -sc : sc;
     out.push({ side: a.side, san: e[2], ev: fmtEv(e[1], a.side), w: 100 * winP(white(e[1])), w0: 100 * winP(white(a.lines[0][1])),
       acc: loss <= 0 ? 100 : clamp(103.1668 * Math.exp(-0.043544 * loss) - 2.1669, 0, 100), q: qClass(mk[k], G.moves[k]) });
@@ -1405,7 +1463,7 @@ function advText() {                              // ligne sous la courbe : coup
   const H = $("adv").querySelector(".hov"); if (H) { H.hidden = advHov === null; H.style.left = 100 * (advHov || 0) / n + "%"; }
 }
 function renderGame() {
-  const n = G.moves.length; $("anGame").hidden = !aw || !n; if (!aw || !n) { advE = []; return; }
+  const n = G.moves.length; $("anGame").hidden = !anOk || !n; if (!anOk || !n) { advE = []; return; }
   const E = advE = gameEvals(), full = E.every(Boolean), P = E.map(e => e ? e.w : null); P.unshift(E[0] ? E[0].w0 : null);
   if (advHov !== null && advHov > n) advHov = null;
   let sv = "", i = 0;                             // zones contiguës déjà analysées : Blancs en bas, Noirs en haut
@@ -1437,7 +1495,7 @@ function renderAnalyse() {
   const list = (a, tab, mark) => `<div class="anl">` + anRows(a, tab, mark) + `</div>`;
   renderGame();
   let h = "";
-  if (!aw) h = `<p class="anmsg">L'analyse n'est pas disponible sur cet appareil.</p>`;
+  if (!anOk) h = `<p class="anmsg">L'analyse n'est pas disponible sur cet appareil.</p>`;
   else if (prefs.anTab === "last") {
     const k = myLastPly(dm);
     if (k < 0) h += `<p class="anmsg">Joue un coup pour voir son classement.</p>`;
@@ -1457,7 +1515,7 @@ function renderAnalyse() {
       h += a ? `<p class="ans">${a.lines.length} coups possibles · profondeur ${a.depth} · survole un coup pour le voir</p>` + list(a, "now", null) : wait(Math.min(8, live), 0);
     }
   }
-  h += `<p class="annote">Évaluation côté Blancs, par le moteur intégré (≈ 2000 Elo) : à prendre comme une indication. Précision calculée selon la méthode de Lichess, donc différente de celle de chess.com.</p>`;
+  h += `<p class="annote">Évaluation côté Blancs, par ${aw ? "le moteur de secours (≈ 2000 Elo)" : "Stockfish"}, exprimée en pions. Précision calculée selon la méthode de Lichess, donc différente de celle de chess.com.</p>`;
   if (body.innerHTML !== h) body.innerHTML = h;
   if (prefs.anTab === "last" && body.querySelector(".anr")) anLastH = body.querySelector(".anl").offsetHeight;
   for (const r of body.querySelectorAll(".anr")) r.classList.toggle("on", !!anShown() && anShown().u === r.dataset.u && anShown().tab === r.dataset.tab);
