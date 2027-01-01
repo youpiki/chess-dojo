@@ -382,7 +382,7 @@ footer{max-width:1120px;margin:0 auto;padding:0 14px 20px;color:var(--mut);font-
   </style>
 </aside>
 </main>
-<footer>Pièces issues de Lichess : Classique (cburnett) de Colin M. L. Burnett (GPL), California de Jerry S., Maestro et Staunty de sadsnake1 (CC BY-NC-SA 4.0), Chessnut d'Alexis Luengas (Apache 2.0). Icônes épée et bouclier : MingCute (Apache 2.0). Ouvertures : base Lichess (CC0). Analyse : <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener" style="color:inherit">Stockfish.js 19</a> (<a href="stockfish/Copying.txt" target="_blank" rel="noopener" style="color:inherit">GPL v3</a>). Les parties viennent de l'API publique de chess.com ; cette appli n'est pas affiliée à Chess.com.</footer>
+<footer>Pièces issues de Lichess : Classique (cburnett) de Colin M. L. Burnett (GPL), California de Jerry S., Maestro et Staunty de sadsnake1 (CC BY-NC-SA 4.0), Chessnut d'Alexis Luengas (Apache 2.0). Icônes épée et bouclier : MingCute (Apache 2.0). Ouvertures : base Lichess (CC0). Analyse et bots Club à Maître : <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener" style="color:inherit">Stockfish.js 19</a> (<a href="stockfish/Copying.txt" target="_blank" rel="noopener" style="color:inherit">GPL v3</a>). Les parties viennent de l'API publique de chess.com ; cette appli n'est pas affiliée à Chess.com.</footer>
 <style>
 .modal{position:fixed;inset:0;z-index:100;background:rgba(5,12,8,.62);display:none;place-items:center;padding:14px;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 .modal.on{display:grid;animation:fade .18s ease-out}
@@ -937,6 +937,7 @@ Searcher.prototype.go = function (pos, o) {
   if (!legal.length) return { move: 0 };
   if (o.bookPly) { var bm0 = bookMove(pos, legal, o.bookPly, o.bookExp); if (bm0) return { move: bm0, score: 0, depth: 0, book: true }; }
   if (legal.length === 1) return { move: legal[0], score: 0, depth: 0 };
+  if (o.sf) return { move: 0 };                    // hors du livre : la page confie le coup à Stockfish
   if (o.weak) {
     if (Math.random() < (o.random || 0)) return { move: legal[Math.floor(Math.random() * legal.length)], score: 0, depth: 0 };
     var best = legal[0], bs = -INF, raw = 0;
@@ -1007,15 +1008,17 @@ if (typeof module !== "undefined") module.exports = { Pos: Pos, Searcher: Search
 {
 const $ = id => document.getElementById(id);
 const root = document.documentElement;
+/* sf : réglage UCI_Elo de Stockfish, choisi par des matchs contre les anciens bots (ce n'est pas l'échelle de chess.com, affichée dans elo) ; sfd : profondeur.
+   Les autres options servent au livre et au moteur maison, pris en secours si Stockfish ne se charge pas. */
 const LEVELS = [
   { name: "Débutant", elo: "250", desc: "Joue presque au hasard", av: "bP", o: { weak: 1, depth: 1, noise: 250, random: .4, useQ: false, bookPly: 4, bookExp: 0.8 }, delay: 650 },
   { name: "Novice", elo: "500", desc: "Laisse souvent des pièces en prise", av: "bP", o: { weak: 1, depth: 1, noise: 120, random: .2, useQ: false, bookPly: 6, bookExp: 1 }, delay: 650 },
   { name: "Occasionnel", elo: "800", desc: "Voit les prises simples", av: "bN", o: { weak: 1, depth: 2, noise: 70, random: .08, useQ: false, bookPly: 8, bookExp: 1.2 }, delay: 650 },
   { name: "Amateur", elo: "1100", desc: "Calcule un coup d'avance", av: "bN", o: { weak: 1, depth: 2, noise: 35, random: .03, useQ: true, bookPly: 10, bookExp: 1.4 }, delay: 600 },
-  { name: "Club", elo: "1400", desc: "Fait rarement des gaffes", av: "bB", o: { weak: 1, depth: 3, noise: 15, random: .01, useQ: true, bookPly: 12, bookExp: 1.6 }, delay: 500 },
-  { name: "Confirmé", elo: "1700", desc: "Tactique solide", av: "bR", o: { depth: 4, time: 1200, bookPly: 14, bookExp: 1.8 }, delay: 450 },
-  { name: "Expert", elo: "2000", desc: "Calcule en profondeur", av: "bQ", o: { time: 1500, bookPly: 16, bookExp: 2 }, delay: 350 },
-  { name: "Maître", elo: "2200+", desc: "Le plus fort, prend son temps", av: "bK", o: { time: 3500, bookPly: 20, bookExp: 2 }, delay: 350 }
+  { name: "Club", elo: "1400", desc: "Fait rarement des gaffes", av: "bB", o: { sf: 1700, sfd: 4, weak: 1, depth: 3, noise: 15, random: .01, useQ: true, bookPly: 12, bookExp: 1.6 }, delay: 500 },
+  { name: "Confirmé", elo: "1700", desc: "Tactique solide", av: "bR", o: { sf: 2100, sfd: 6, depth: 4, time: 1200, bookPly: 14, bookExp: 1.8 }, delay: 450 },
+  { name: "Expert", elo: "2000", desc: "Calcule en profondeur", av: "bQ", o: { sf: 2550, sfd: 9, time: 1500, bookPly: 16, bookExp: 2 }, delay: 350 },
+  { name: "Maître", elo: "2400+", desc: "Le plus fort, punit la moindre erreur", av: "bK", o: { sf: 2900, sfd: 12, time: 3500, bookPly: 20, bookExp: 2 }, delay: 350 }
 ];
 const CODE = " PNBRQK", INIT = [0, 8, 2, 2, 2, 1, 1], PV = [0, 1, 3, 3, 5, 9, 0];
 const KEY = "echecs-v1", PKEY = "echecs-prefs";
@@ -1184,6 +1187,7 @@ function startWorker() {
   } catch (e) { worker = null; }
 }
 function send(msg) {
+  if (sbOff) delete msg.opts.sf;
   if (worker) { worker.postMessage(msg); return; }
   setTimeout(() => {
     local = local || new Searcher();
@@ -1196,12 +1200,36 @@ function send(msg) {
 }
 function ask(opts, kind, moves) {
   const msg = { id: ++reqId, fen: G.start, moves: moves || G.moves.slice(), opts: Object.assign({}, opts) };
+  if (opts.sf) sbStart();
   pending = { id: msg.id, kind, t0: Date.now(), msg };
   send(msg);
+}
+/* Stockfish bridé (UCI_Elo) pour les bots Club à Maître, dans son propre worker ; le moteur maison garde le livre et sert de secours */
+let sb = null, sbOff = false;
+function sbStart() {
+  if (sb || sbOff) return;
+  const off = () => { sbOff = true; if (sb) { sb.w.terminate(); sb = null; } if (pending && pending.sf) { pending.sf = false; send(pending.msg); } };
+  try { sb = sfWorker(); } catch (e) { off(); return; }
+  sb.off = off; sb.w.onerror = off;
+  const tm = setTimeout(off, 30000);
+  sb.q = sb.say("uci", "uciok").then(() => { sb.w.postMessage("setoption name UCI_LimitStrength value true"); return sb.say("isready", "readyok"); }).then(() => clearTimeout(tm));
+}
+function sbMove(pd) {                             // les demandes se suivent : une recherche annulée finit d'abord (moins de 2 s)
+  const { id, fen, moves, opts } = pd.msg; pd.sf = true;
+  if (!sb) return;
+  const me = sb;
+  me.q = me.q.then(() => {
+    if (pending !== pd || sb !== me) return;
+    const wd = setTimeout(me.off, 12000);
+    me.w.postMessage("setoption name UCI_Elo value " + opts.sf);
+    me.w.postMessage("position fen " + fen + (moves.length ? " moves " + moves.join(" ") : ""));
+    return me.say("go depth " + opts.sfd + " movetime 2000", "bestmove").then(l => { clearTimeout(wd); onEngine({ id, move: l.split(" ")[1] }); });
+  });
 }
 function onEngine(d) {
   if (!pending || d.id !== pending.id) return;
   const pd = pending;
+  if (!d.move && pd.msg && pd.msg.opts.sf) { sbMove(pd); return; }   // pas de coup du livre
   if (pd.kind === "exbot") {                      // réponse du bot dans une exploration
     setTimeout(() => {
       if (pending !== pd) return;
@@ -1263,10 +1291,14 @@ const SF_MAX = Math.min(/iPhone|iPad|Android/.test(navigator.userAgent) ? 2 : 3,
 const sfPool = [], anBusy = new Set();
 let aw = null, anOk = true, anHover = null, anPin = null;
 function sfScore(t, v) { return t === "cp" ? +v : +v > 0 ? MATE - 2 * v + 1 : -(MATE + 2 * v); }
-function sfStart() {
+function sfWorker() {
   const w = { busy: true, ready: false, cb: null, w: new Worker(SF_URL) };
   w.w.onmessage = e => { if (w.cb) for (const l of String(e.data).split("\n")) w.cb && w.cb(l.trim()); };
   w.say = (cmd, end, each) => new Promise(res => { w.cb = l => { if (each) each(l); if (l.startsWith(end)) { w.cb = null; res(l); } }; w.w.postMessage(cmd); });
+  return w;
+}
+function sfStart() {
+  const w = sfWorker();
   w.go = async (mpv, args) => {                   // renvoie la dernière évaluation de chaque ligne demandée
     w.w.postMessage("setoption name MultiPV value " + mpv);
     const L = []; let dep = 0;
